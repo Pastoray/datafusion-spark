@@ -105,23 +105,44 @@ SELECT array(true, 'a');
 statement ok
 set datafusion.execution.enable_ansi_mode = true;
 
-query ?
-SELECT array(1::INT, '2');
+query ?T
+SELECT array(1::INT, '2'), arrow_typeof(array(1::INT, '2'));
 ----
-[1, 2]
+[1, 2] List(Int64, field: 'element')
 
-query ?
-SELECT array('1', 2.5::DECIMAL(2, 1));
+query ?T
+SELECT array('1', 2.5::DECIMAL(2, 1)), arrow_typeof(array('1', 2.5::DECIMAL(2, 1)));
 ----
-[1.0, 2.5]
+[1.0, 2.5] List(Float64, field: 'element')
 
-query ?
-SELECT array(true, 'false');
+query ?T
+SELECT array(true, 'false'), arrow_typeof(array(true, 'false'));
 ----
-[true, false]
+[true, false] List(Boolean, field: 'element')
+
+# Spark raises CAST_INVALID_INPUT for a string that is not a number; DataFusion's cast raises
+# its own error, and does not return NULL.
+statement error Cannot cast string 'a' to value of Int64 type
+SELECT array(1::INT, 'a');
 
 query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("INT" or "DATE"\)\. SQLSTATE: 42K09
 SELECT array(1::INT, DATE '2020-01-01');
 
+# Structs are widened field by field, and a field cast from a string can be NULL
+query T
+SELECT arrow_typeof(array(named_struct('a', '1'), named_struct('a', 1::INT)));
+----
+List(Struct("a": Int64), field: 'element')
+
 statement ok
 set datafusion.execution.enable_ansi_mode = false;
+
+# Without ANSI mode, the struct fields are widened to a string
+query T
+SELECT arrow_typeof(array(named_struct('a', '1'), named_struct('a', 1::INT)));
+----
+List(Struct("a": Utf8), field: 'element')
+
+# Struct fields must have the same names
+query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("STRUCT<a: STRING>" or "STRUCT<b: INT>"\)\. SQLSTATE: 42K09
+SELECT array(named_struct('a', '1'), named_struct('b', 1::INT));

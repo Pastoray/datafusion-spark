@@ -307,7 +307,7 @@ fn wider_decimal_type(left: &DataType, right: &DataType) -> Option<DataType> {
 
 /// Spark's `findTypeForComplex`: widens the elements of arrays, the keys and values of maps,
 /// and the fields of structs with `find_type`. A nested field is nullable if it is on either
-/// side. Struct fields must have the same names in the same order. Spark compares them
+/// side or if a cast to it can return NULL. Struct fields must have the same names in the same order. Spark compares them
 /// ignoring case, but DataFusion cannot cast between structs whose field names differ only
 /// in case, so this requires an exact match.
 fn complex_type(
@@ -322,11 +322,8 @@ fn complex_type(
             List(rf) | LargeList(rf) | FixedSizeList(rf, _),
         ) => {
             let item = find_type(lf.data_type(), rf.data_type())?;
-            let field = Arc::new(Field::new(
-                lf.name(),
-                item,
-                lf.is_nullable() || rf.is_nullable(),
-            ));
+            let nullable = nullable_after_cast(lf, rf, &item);
+            let field = Arc::new(Field::new(lf.name(), item, nullable));
             Some(match (left, right) {
                 (FixedSizeList(_, ln), FixedSizeList(_, rn)) if ln == rn => {
                     FixedSizeList(field, *ln)
@@ -344,11 +341,8 @@ fn complex_type(
                         return None;
                     }
                     let data_type = find_type(a.data_type(), b.data_type())?;
-                    Some(Field::new(
-                        a.name(),
-                        data_type,
-                        a.is_nullable() || b.is_nullable(),
-                    ))
+                    let nullable = nullable_after_cast(a, b, &data_type);
+                    Some(Field::new(a.name(), data_type, nullable))
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(Struct(Fields::from(fields)))
@@ -368,9 +362,10 @@ fn complex_type(
                     && !force_nullable(rk.data_type(), key)
             })?;
             let value = find_type(lv.data_type(), rv.data_type())?;
+            let value_nullable = nullable_after_cast(lv, rv, &value);
             let entries = Struct(Fields::from(vec![
                 Field::new(lk.name(), key, false),
-                Field::new(lv.name(), value, lv.is_nullable() || rv.is_nullable()),
+                Field::new(lv.name(), value, value_nullable),
             ]));
             Some(Map(
                 Arc::new(Field::new(lf.name(), entries, false)),
@@ -379,6 +374,15 @@ fn complex_type(
         }
         _ => None,
     }
+}
+
+/// Whether the field that both fields widen to is nullable, as in Spark's `findTypeForComplex`:
+/// if either field is, or if the cast of either one to `widened` can return NULL.
+fn nullable_after_cast(left: &Field, right: &Field, widened: &DataType) -> bool {
+    left.is_nullable()
+        || right.is_nullable()
+        || force_nullable(left.data_type(), widened)
+        || force_nullable(right.data_type(), widened)
 }
 
 /// Spark's `Cast.forceNullable`, for the casts that these rules produce. Of those, Spark
@@ -928,5 +932,118 @@ mod tests {
             merge_arg_types("f", &arg_types, 2..4, false, DiffTypesList::Bracketed)
                 .is_err()
         );
+    }
+
+    fn non_null_list(item: DataType) -> DataType {
+        List(Arc::new(Field::new("item", item, false)))
+    }
+
+    fn non_null_map(key: DataType, value: DataType) -> DataType {
+        let entries = Struct(Fields::from(vec![
+            Field::new("key", key, false),
+            Field::new("value", value, false),
+        ]));
+        Map(Arc::new(Field::new("entries", entries, false)), false)
+    }
+
+    fn record(fields: &[(&str, DataType, bool)]) -> DataType {
+        Struct(Fields::from(
+            fields
+                .iter()
+                .map(|(name, t, nullable)| Field::new(*name, t.clone(), *nullable))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    fn widen_two(left: DataType, right: DataType, ansi_mode: bool) -> Option<DataType> {
+        find_wider_common_type(&[left, right], ansi_mode)
+    }
+
+    #[test]
+    fn a_string_cast_to_another_type_makes_the_widened_items_nullable() {
+        // Only ANSI casts a string to a number, and that cast can return NULL.
+        assert_eq!(
+            widen_two(non_null_list(Utf8), non_null_list(Int32), true),
+            Some(list(Int64))
+        );
+        // Without ANSI the number becomes a string, which cannot return NULL, so the
+        // widened items stay non-nullable.
+        assert_eq!(
+            widen_two(non_null_list(Utf8), non_null_list(Int32), false),
+            Some(non_null_list(Utf8))
+        );
+        assert_eq!(
+            widen_two(non_null_list(Int32), non_null_list(Int64), true),
+            Some(non_null_list(Int64))
+        );
+        // Only the side that is cast matters, whichever side it is.
+        assert_eq!(
+            widen_two(non_null_list(Int32), non_null_list(Utf8), true),
+            Some(list(Int64))
+        );
+    }
+
+    #[test]
+    fn a_string_cast_to_another_type_makes_the_widened_map_values_nullable() {
+        assert_eq!(
+            widen_two(non_null_map(Int32, Utf8), non_null_map(Int32, Int32), true),
+            Some(map(Int32, Int64))
+        );
+        assert_eq!(
+            widen_two(non_null_map(Int32, Utf8), non_null_map(Int32, Int32), false),
+            Some(non_null_map(Int32, Utf8))
+        );
+    }
+
+    #[test]
+    fn structs_widen_their_fields_and_their_nullability() {
+        let strings = record(&[("a", Utf8, false), ("b", Int32, false)]);
+        let numbers = record(&[("a", Int32, false), ("b", Int32, false)]);
+        assert_eq!(
+            widen_two(strings.clone(), numbers.clone(), false),
+            Some(record(&[("a", Utf8, false), ("b", Int32, false)]))
+        );
+        // The cast of the string field can return NULL, the other field cannot.
+        assert_eq!(
+            widen_two(strings, numbers, true),
+            Some(record(&[("a", Int64, true), ("b", Int32, false)]))
+        );
+        // A field that is nullable on either side stays nullable.
+        assert_eq!(
+            widen_two(
+                record(&[("a", Int32, true)]),
+                record(&[("a", Int64, false)]),
+                false
+            ),
+            Some(record(&[("a", Int64, true)]))
+        );
+    }
+
+    #[test]
+    fn structs_with_other_field_names_or_counts_have_no_common_type() {
+        let a = record(&[("a", Int32, true)]);
+        for ansi_mode in [false, true] {
+            assert_eq!(
+                widen_two(a.clone(), record(&[("b", Int32, true)]), ansi_mode),
+                None
+            );
+            assert_eq!(
+                widen_two(
+                    a.clone(),
+                    record(&[("a", Int32, true), ("b", Int32, true)]),
+                    ansi_mode
+                ),
+                None
+            );
+            // The fields are matched by position, so the order matters too.
+            assert_eq!(
+                widen_two(
+                    record(&[("a", Int32, true), ("b", Utf8, true)]),
+                    record(&[("b", Utf8, true), ("a", Int32, true)]),
+                    ansi_mode
+                ),
+                None
+            );
+        }
     }
 }

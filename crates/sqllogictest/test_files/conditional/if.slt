@@ -228,6 +228,12 @@ SELECT if(false, true, 'true'), arrow_typeof(if(false, true, 'true'));
 ----
 true Boolean
 
+# Spark raises CAST_INVALID_INPUT for a string that is not a number; DataFusion's cast raises
+# its own error, and does not return NULL.
+skipif evaluate
+statement error Cannot cast string 'a' to value of Int64 type
+SELECT if(false, 1::INT, 'a');
+
 skipif evaluate
 query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `if` should all be the same type, but it's \["INT", "DATE"\]\. SQLSTATE: 42K09
 SELECT if(true, 1::INT, DATE '2020-01-01');
