@@ -17,7 +17,7 @@ pub mod expr_fn {
 
     export_functions!((
         r#struct,
-        "Returns a struct with the given expressions as fields named `col1`, `col2`, ... (Spark semantics).",
+        "Returns a struct with the given expressions as fields named `col1`, `col2`, ... (Spark semantics). Use the planner for SQL, which also names fields after columns.",
         args
     ));
 }

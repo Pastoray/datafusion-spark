@@ -32,3 +32,78 @@ query ?
 SELECT struct(struct(1::int, 2::int), 3::int);
 ----
 {col1: {col1: 1, col2: 2}, col2: 3}
+
+# A column keeps its name, any other expression is named after its position
+query ?
+SELECT struct(a, b) FROM (VALUES (1, 2)) AS t(a, b);
+----
+{a: 1, b: 2}
+
+query ?
+SELECT struct(a, b + 1) FROM (VALUES (1, 2)) AS t(a, b);
+----
+{a: 1, col2: 3}
+
+query ?
+SELECT struct(a + 1, b) FROM (VALUES (1, 2)) AS t(a, b);
+----
+{col1: 2, b: 2}
+
+# A qualified column keeps the last part of its name
+query ?
+SELECT struct(t.a, t.b) FROM (VALUES (1, 2)) AS t(a, b);
+----
+{a: 1, b: 2}
+
+# A field of a struct keeps its name
+query ?
+SELECT struct(s.x, s.y + 1) FROM (VALUES (named_struct('x', 1, 'y', 2))) AS t(s);
+----
+{x: 1, col2: 3}
+
+# Aliased arguments keep the alias, the others are named after their position
+query ?
+SELECT struct(1 AS a, 2);
+----
+{a: 1, col2: 2}
+
+query ?
+SELECT struct(1, 2 AS b, 3);
+----
+{col1: 1, b: 2, col3: 3}
+
+query ?
+SELECT struct(a AS x, b) FROM (VALUES (1, 2)) AS t(a, b);
+----
+{x: 1, b: 2}
+
+# Duplicate names are allowed, as in Spark
+query ?
+SELECT struct(a, a) FROM (VALUES (1)) AS t(a);
+----
+{a: 1, a: 1}
+
+# Arrays and maps are fields like any other
+query ?
+SELECT struct(array(1, 2), map_from_arrays(array('k'), array(1)));
+----
+{col1: [1, 2], col2: {k: 1}}
+
+# The result is read by field name
+query II
+SELECT get_field(s, 'a'), get_field(s, 'col2') FROM (SELECT struct(a, b + 1) AS s FROM (VALUES (1, 2)) AS t(a, b));
+----
+1 3
+
+# Every field is nullable, so structs with different nullable arguments are one type
+# (Spark makes a field nullable only if its argument is, but DataFusion's
+# make_array panics on structs that differ only in the nullability of a field)
+query ?
+SELECT array[struct(1, 'a'), struct(2, NULL::string)];
+----
+[{col1: 1, col2: a}, {col1: 2, col2: NULL}]
+
+query T
+SELECT arrow_typeof(struct(1, NULL::int));
+----
+Struct("col1": Int64, "col2": Int32)

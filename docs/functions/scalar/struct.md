@@ -18,7 +18,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 ## `struct`
 
-Returns a struct with the given expressions as its fields. Unlike DataFusion's `struct`, the fields are named `col1`, `col2`, ... as in Spark, rather than `c0`, `c1`, ...
+Returns a struct with the given expressions as its fields. A column argument keeps the name of the column, and so does an alias or a field of a struct. Any other expression is named `col<N>`, where `N` is its 1-based position in the argument list, as in Spark. DataFusion's own `struct` names fields `c0`, `c1`, ... instead. `struct()` returns an empty struct.
 
 ```sql
 struct(expr, ...)
@@ -26,13 +26,13 @@ struct(expr, ...)
 
 ### Arguments
 
-- **expr**: One or more expressions of any type, each becoming a field of the struct.
+- **expr**: Zero or more expressions of any type, each becoming a field of the struct.
 
 ### Example
 
 ```sql
 > SELECT struct(1, 2, 3);
 {col1: 1, col2: 2, col3: 3}
-> SELECT struct(1, 'a', NULL);
-{col1: 1, col2: a, col3: NULL}
+> SELECT struct(a, b + 1) FROM (VALUES (1, 2)) AS t(a, b);
+{a: 1, col2: 3}
 ```
