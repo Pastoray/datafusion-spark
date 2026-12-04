@@ -184,21 +184,21 @@ SELECT IF(true, 1 / 1, 1 / 0);
 # A string promotes the other branch to a string
 skipif evaluate
 query TT
-SELECT if(true, 1::INT, 'a'), arrow_typeof(if(true, 1::INT, 'a'));
+SELECT if(true, CAST(1 AS INT), 'a'), arrow_typeof(if(true, CAST(1 AS INT), 'a'));
 ----
 1 Utf8
 
 # An integer and a decimal widen to a decimal that holds both
 skipif evaluate
 query RT
-SELECT if(true, 1::INT, 2.5::DECIMAL(2, 1)), arrow_typeof(if(true, 1::INT, 2.5::DECIMAL(2, 1)));
+SELECT if(true, CAST(1 AS INT), CAST(2.5 AS DECIMAL(2, 1))), arrow_typeof(if(true, CAST(1 AS INT), CAST(2.5 AS DECIMAL(2, 1))));
 ----
 1.0 Decimal128(11, 1)
 
 # A string in an array promotes the other array's elements
 skipif evaluate
 query ?
-SELECT if(true, array(1::INT), array('a'));
+SELECT if(true, array(CAST(1 AS INT)), array('a'));
 ----
 [1]
 
@@ -209,7 +209,7 @@ SELECT if(true, true, 'a');
 
 skipif evaluate
 query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `if` should all be the same type, but it's \["INT", "ARRAY<INT>"\]\. SQLSTATE: 42K09
-SELECT if(true, 1::INT, array(1::INT));
+SELECT if(true, CAST(1 AS INT), array(CAST(1 AS INT)));
 
 # With ANSI mode on, a string is cast to the other branch's type
 
@@ -218,7 +218,7 @@ set datafusion.execution.enable_ansi_mode = true;
 
 skipif evaluate
 query IT
-SELECT if(false, 1::INT, '2'), arrow_typeof(if(false, 1::INT, '2'));
+SELECT if(false, CAST(1 AS INT), '2'), arrow_typeof(if(false, CAST(1 AS INT), '2'));
 ----
 2 Int64
 
@@ -232,11 +232,11 @@ true Boolean
 # its own error, and does not return NULL.
 skipif evaluate
 statement error Cannot cast string 'a' to value of Int64 type
-SELECT if(false, 1::INT, 'a');
+SELECT if(false, CAST(1 AS INT), 'a');
 
 skipif evaluate
 query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `if` should all be the same type, but it's \["INT", "DATE"\]\. SQLSTATE: 42K09
-SELECT if(true, 1::INT, DATE '2020-01-01');
+SELECT if(true, CAST(1 AS INT), DATE '2020-01-01');
 
 statement ok
 set datafusion.execution.enable_ansi_mode = false;
