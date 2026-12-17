@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
 use crate::function::nullability::{SparkNullability, spark_nullability};
-use crate::{EvalMode, SparkTimeZone};
 use arrow::array::{Array, ArrayRef, BooleanArray, Scalar};
 use arrow::compute::kernels::cast::cast;
 use arrow::compute::kernels::comparison::contains as arrow_contains;
@@ -136,11 +135,6 @@ fn string_cast_source(dt: &DataType) -> Option<DataType> {
     }
 }
 
-/// Whether `invoke_with_args` casts an argument of this type to a string.
-fn needs_string_cast(dt: &DataType) -> bool {
-    matches!(dt, DataType::Timestamp(_, _) | DataType::Decimal128(_, _))
-}
-
 /// The widest of two string (or two binary) types, so both sides of the Arrow
 /// kernel have the same type.
 fn unify(l: &DataType, r: &DataType, binary: bool) -> DataType {
@@ -219,13 +213,15 @@ fn cast_to_strings(
     needle: ColumnarValue,
     config: &ConfigOptions,
 ) -> Result<(ColumnarValue, ColumnarValue)> {
-    let haystack_cast = needs_string_cast(&haystack.data_type());
-    let needle_cast = needs_string_cast(&needle.data_type());
+    // `coerce_types` has already unwrapped a dictionary, so the argument has the
+    // type `string_cast_source` returns when it is to be cast.
+    let haystack_cast = string_cast_source(&haystack.data_type()).is_some();
+    let needle_cast = string_cast_source(&needle.data_type()).is_some();
     if !haystack_cast && !needle_cast {
         return Ok((haystack, needle));
     }
 
-    let options = spark_cast_options(config);
+    let options = SparkCastOptions::from_config(config);
     let to_string = |arg: ColumnarValue| spark_cast(arg, &DataType::Utf8, &options);
     match (haystack_cast, needle_cast) {
         (true, true) => Ok((to_string(haystack)?, to_string(needle)?)),
@@ -237,22 +233,6 @@ fn cast_to_strings(
             let needle = match_type(to_string(needle)?, &haystack.data_type())?;
             Ok((haystack, needle))
         }
-    }
-}
-
-/// The options of Spark's CAST for the session: its ANSI mode and, as
-/// `spark_cast` writes a timestamp in it, its time zone
-/// (`datafusion.execution.time_zone`, UTC when unset).
-fn spark_cast_options(config: &ConfigOptions) -> SparkCastOptions {
-    let timezone = config
-        .execution
-        .time_zone
-        .as_ref()
-        .map_or("UTC", |tz| tz.as_str());
-    let options = SparkCastOptions::new(EvalMode::from_config(config));
-    match SparkTimeZone::parse(timezone) {
-        Ok(timezone) => options.with_timezone(timezone),
-        Err(e) => options.without_timezone_because(e.to_string()),
     }
 }
 
