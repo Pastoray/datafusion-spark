@@ -140,6 +140,15 @@ impl SparkIf {
 /// raises the error of a `CAST` at planning time, but leaves the error of any other expression
 /// for execution. A `CASE` then raises it only for a row that takes the branch, as Spark's `If`
 /// does.
+///
+/// This is a workaround for DataFusion's `ConstEvaluator` raising the error of a failing
+/// `CAST(literal)` at planning time even when a `CASE` would never evaluate the branch, see
+/// <https://github.com/apache/datafusion/issues/28421>. Remove it once that is fixed.
+///
+/// It is internal and not registered with the Spark functions, so it appears in the plan as
+/// `deferred_cast(..)`. A consumer that serializes plans by function name, such as
+/// `datafusion-proto`, cannot decode a plan that contains it, and it is not a Spark function a
+/// user can call.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct DeferredCast {
     signature: Signature,
