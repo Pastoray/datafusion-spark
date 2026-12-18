@@ -187,6 +187,7 @@ SELECT slice(array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)), CAST(5 AS IN
 ----
 []
 
+# xfail spark>=4.2: Spark folds this call with an evaluator that overflows INT and returns []. Its generated code returns [2, 3].
 query ?
 SELECT slice(array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)), CAST(2 AS INT), CAST(2147483647 AS INT)) AS r;
 ----
@@ -198,3 +199,14 @@ FROM (VALUES (array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT))), (array(CAS
 ----
 []
 []
+
+# Spark casts both arguments to INT, so a BIGINT outside the INT range is an error
+# (CAST_OVERFLOW with ANSI mode on) and not a clamped slice
+query error DataFusion error: Execution error: Start index and length must fit in a 32-bit integer, but got start 1 and length 4294967298
+SELECT slice(array(1, 2, 3), CAST(1 AS BIGINT), CAST(4294967298 AS BIGINT));
+
+query error DataFusion error: Execution error: Start index and length must fit in a 32-bit integer, but got start 4294967298 and length 1
+SELECT slice(array(1, 2, 3), CAST(4294967298 AS BIGINT), CAST(1 AS BIGINT));
+
+query error DataFusion error: Execution error: Start index and length must fit in a 32-bit integer, but got start 2 and length 9223372036854775807
+SELECT slice(array(1, 2, 3), CAST(2 AS BIGINT), CAST(9223372036854775807 AS BIGINT));

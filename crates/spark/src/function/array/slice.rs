@@ -184,6 +184,16 @@ fn calculate_start_end(args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)> {
         let length = length.value(row);
         let value_length = values.value_length(row) as i64;
 
+        // Spark casts both arguments to INT, so a BIGINT outside the INT range
+        // is an error there (CAST_OVERFLOW with ANSI mode on). Without ANSI mode
+        // the cast wraps, so an error is closer to Spark than a clamped slice.
+        if i32::try_from(start).is_err() || i32::try_from(length).is_err() {
+            return exec_err!(
+                "Start index and length must fit in a 32-bit integer, but got start {} and length {}",
+                start,
+                length
+            );
+        }
         if start == 0 {
             return exec_err!("Start index must not be zero");
         }
@@ -208,8 +218,8 @@ fn calculate_start_end(args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)> {
         }
 
         // Clamp the length to the remaining elements, as Spark does. This keeps
-        // the end index within the row, so it can neither overflow i64 nor
-        // exceed the i32 range that array_slice accepts.
+        // the end index within the row, so it cannot exceed the i32 range that
+        // array_slice accepts.
         let remaining = value_length - adjusted_start_value + 1;
         adjusted_start.append_value(adjusted_start_value);
         end.append_value(adjusted_start_value + length.min(remaining) - 1);
@@ -255,7 +265,7 @@ mod tests {
         ]);
         let values: ArrayRef = Arc::new(values);
         let start: ArrayRef = Arc::new(Int64Array::from(vec![2, i64::from(i32::MAX)]));
-        let length: ArrayRef = Arc::new(Int64Array::from(vec![i64::MAX, 2]));
+        let length: ArrayRef = Arc::new(Int64Array::from(vec![i64::from(i32::MAX), 2]));
 
         let (start, end) = calculate_start_end(&[values, start, length]).unwrap();
         let start = as_int64_array(&start).unwrap();
@@ -265,6 +275,33 @@ mod tests {
         assert_eq!((start.value(0), end.value(0)), (2, 3));
         // Row 1: a start past the end becomes an empty slice.
         assert_eq!((start.value(1), end.value(1)), (1, 0));
+    }
+
+    #[test]
+    fn test_calculate_start_end_rejects_arguments_outside_i32() {
+        let values: ArrayRef =
+            Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
+                Some(vec![Some(1), Some(2), Some(3)]),
+            ]));
+        let in_range: ArrayRef = Arc::new(Int64Array::from(vec![2]));
+
+        for out_of_range in [i64::MAX, i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1] {
+            let out_of_range: ArrayRef = Arc::new(Int64Array::from(vec![out_of_range]));
+            let as_length = calculate_start_end(&[
+                Arc::clone(&values),
+                Arc::clone(&in_range),
+                Arc::clone(&out_of_range),
+            ]);
+            let as_start = calculate_start_end(&[
+                Arc::clone(&values),
+                out_of_range,
+                Arc::clone(&in_range),
+            ]);
+            for result in [as_length, as_start] {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("must fit in a 32-bit integer"), "{err}");
+            }
+        }
     }
 
     #[test]
